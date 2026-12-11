@@ -1,0 +1,11 @@
+policy,stream_size,hit_ratio_pct
+lru,100,85.0
+fifo,100,80.0
+lru,250,82.4
+fifo,250,78.8
+lru,500,81.8
+fifo,500,78.6
+lru,1000,80.9
+fifo,1000,76.8
+lru,2000,79.2
+fifo,2000,75.3
