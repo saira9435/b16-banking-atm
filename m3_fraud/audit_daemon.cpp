@@ -216,7 +216,10 @@ static void startThread(pthread_t* t, void* (*fn)(void*), const char* name) {
         return;
     }
     logLine("%s: SCHED_RR not permitted (%s) -> using the default policy", name, strerror(rc));
-    pthread_create(t, nullptr, fn, nullptr);
+    pthread_attr_t fb; pthread_attr_init(&fb);
+    pthread_attr_setstacksize(&fb, 1024 * 1024);          // still a non-default attribute
+    pthread_create(t, &fb, fn, nullptr);
+    pthread_attr_destroy(&fb);
 }
 
 // ------------------------------------------------------------------ logger child
