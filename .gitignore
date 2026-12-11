@@ -1,0 +1,8 @@
+master
+atm_kiosk
+ledger_engine
+audit_daemon
+test
+*.o
+*.tmp
+build/
