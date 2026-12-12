@@ -102,17 +102,16 @@ int main() {
         }
         if (g_resumeReq) {
             g_resumeReq = 0;
-            if (locked) {
-                if (killpg(branchPgid, SIGCONT) == 0) {
-                    locked = false;
-                    std::cout << "[master] RESUME: SIGCONT sent to branch process group "
-                              << branchPgid << "\n" << std::flush;
-                }
-            } else std::cout << "[master] RESUME ignored: no lockdown active\n";
+            if (branchPgid > 0 && killpg(branchPgid, SIGCONT) == 0) {   // also resumes a lockdown
+                locked = false;                                        // ordered by the fraud monitor
+                lockT0 = 0;
+                std::cout << "[master] RESUME: SIGCONT sent to branch process group "
+                          << branchPgid << "\n" << std::flush;
+            }
         }
         if (g_stop && !broadcast) {
             std::cout << "\n[master] shutting down, sending SIGINT to children\n";
-            if (locked) { killpg(branchPgid, SIGCONT); locked = false; }  // stopped processes
+            if (branchPgid > 0) { killpg(branchPgid, SIGCONT); locked = false; }  // stopped processes
             for (auto& c : kids)                                           // cannot handle SIGINT
                 if (c.pid > 0) kill(c.pid, SIGINT);
             broadcast = true;
@@ -124,8 +123,13 @@ int main() {
             for (auto& c : kids) {
                 if (c.pid != done) continue;
                 if (WIFSTOPPED(status)) {
-                    std::cout << "[master] " << c.name << " SUSPENDED (+" << (nowMs() - lockT0)
-                              << " ms after the lockdown order)\n" << std::flush;
+                    if (!locked) { locked = true; lockT0 = 0; }        // lockdown started by someone else
+                    if (lockT0 > 0)
+                        std::cout << "[master] " << c.name << " SUSPENDED (+" << (nowMs() - lockT0)
+                                  << " ms after the lockdown order)\n" << std::flush;
+                    else
+                        std::cout << "[master] " << c.name
+                                  << " SUSPENDED (lockdown ordered by the fraud monitor)\n" << std::flush;
                 } else if (WIFCONTINUED(status)) {
                     std::cout << "[master] " << c.name << " resumed\n" << std::flush;
                 } else {

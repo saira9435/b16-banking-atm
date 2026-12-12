@@ -84,6 +84,7 @@ struct ProfileCache {
 // ------------------------------------------------------------------ shared state
 struct Suspect {                     // one row of the shared suspect-account table
     std::deque<int64_t> times;       // arrival times of recent tx (sliding window)
+    std::deque<int>     terms;       // terminal used by each of those tx
     bool frozen = false;
     int  total = 0;
 };
@@ -117,6 +118,78 @@ static int currentBaseLimit() {
     return l < MIN_LIMIT ? MIN_LIMIT : l;
 }
 
+// ------------------------------------------------------------------ extra feature (M3 part)
+// Coordinated multi-ATM attack: the SAME account used on 3 different terminals with at
+// least 5 transactions inside one second. The response is a branch lockdown with ONE
+// killpg() call, plus a saved incident history for the forensic replay.
+#define ATTACK_WINDOW_MS   1000
+#define ATTACK_MIN_TX      5
+#define ATTACK_MIN_TERMS   3
+#define ATTACK_COOLDOWN_MS 10000
+#define RING_MAX           200
+#define INCIDENT_FILE      "/tmp/incident_replay.log"
+#define BRANCH_PGID_FILE   "/tmp/branch_pgid"
+
+struct Event { int64_t t; int32_t txId, acc, term, type, amount, status; };
+static std::deque<Event> g_ring;            // last RING_MAX transactions (guarded by g_suspectLock)
+static int64_t           g_cooldownUntil = 0;
+
+static void ringAdd(const TxResult& r, int64_t now) {
+    g_ring.push_back(Event{now, r.txId, r.srcAcc, r.terminalId, r.type, r.amount, r.status});
+    if (g_ring.size() > RING_MAX) g_ring.pop_front();
+}
+
+// caller holds g_suspectLock
+static bool detectAttack(Suspect& s, int64_t now) {
+    if (now < g_cooldownUntil) return false;
+    int n = 0, distinct = 0;
+    bool seen[8] = {false};
+    for (size_t i = 0; i < s.times.size(); i++) {
+        if (now - s.times[i] > ATTACK_WINDOW_MS) continue;
+        n++;
+        int t = s.terms[i];
+        if (t >= 0 && t < 8 && !seen[t]) { seen[t] = true; distinct++; }
+    }
+    if (n >= ATTACK_MIN_TX && distinct >= ATTACK_MIN_TERMS) {
+        g_cooldownUntil = now + ATTACK_COOLDOWN_MS;   // do not trigger again right away
+        s.times.clear(); s.terms.clear();
+        return true;
+    }
+    return false;
+}
+
+static pid_t branchGroup() {                 // the master tells us the branch group id
+    const char* e = getenv("BRANCH_PGID");
+    if (e && atoi(e) > 0) return (pid_t)atoi(e);
+    FILE* f = fopen(BRANCH_PGID_FILE, "r");
+    int v = 0;
+    if (f) { if (fscanf(f, "%d", &v) != 1) v = 0; fclose(f); }
+    return (pid_t)v;
+}
+
+static void triggerLockdown(int acc, int term) {
+    std::deque<Event> copy;                  // 1. save the incident history (forensic log)
+    pthread_mutex_lock(&g_suspectLock);
+    copy = g_ring;
+    pthread_mutex_unlock(&g_suspectLock);
+    FILE* f = fopen(INCIDENT_FILE, "w");
+    if (f) {
+        fprintf(f, "# attack_account=%d terminal=%d\n", acc, term);
+        for (const Event& e : copy)
+            fprintf(f, "%lld %d %d %d %d %d %d\n", (long long)e.t, e.txId, e.acc, e.term,
+                    e.type, e.amount, e.status);
+        fclose(f);
+    }
+    pid_t pg = branchGroup();                // 2. suspend the whole branch with ONE call
+    if (pg > 0 && killpg(pg, SIGTSTP) == 0)
+        logLine("ATTACK on account %d from several terminals: LOCKDOWN ordered, killpg(%d, SIGTSTP)",
+                acc, (int)pg);
+    else
+        logLine("ATTACK on account %d detected, but no branch group found (start with ./master)", acc);
+    logLine("incident saved: %zu events in %s  (replay: ./audit_daemon --replay)",
+            copy.size(), INCIDENT_FILE);
+}
+
 // ------------------------------------------------------------------ analysis (velocity rule)
 static void analyze(const TxResult& r) {
     if (r.srcAcc < 0 || r.srcAcc >= NUM_ACCOUNTS) return;
@@ -125,10 +198,15 @@ static void analyze(const TxResult& r) {
     g_analyzed++;
 
     pthread_mutex_lock(&g_suspectLock);
+    ringAdd(r, now);                                         // forensic history
     Suspect& s = g_table[r.srcAcc];
     s.times.push_back(now);
-    while (!s.times.empty() && now - s.times.front() > WINDOW_MS) s.times.pop_front();
+    s.terms.push_back(r.terminalId);
+    while (!s.times.empty() && now - s.times.front() > WINDOW_MS) {
+        s.times.pop_front(); s.terms.pop_front();
+    }
     s.total++;
+    bool attack = detectAttack(s, now);                      // coordinated multi-ATM attack?
     int limit = currentBaseLimit() + tolerance;
     int count = (int)s.times.size();
     bool trigger = !s.frozen && count > limit;
@@ -151,6 +229,7 @@ static void analyze(const TxResult& r) {
         int v = 0; sem_getvalue(&g_alertReady, &v);
         if (v == 0) sem_post(&g_alertReady);                 // keep the semaphore binary
     }
+    if (attack) triggerLockdown(r.srcAcc, r.terminalId);     // killpg() lockdown of the branch
 }
 
 // ------------------------------------------------------------------ threads
@@ -239,6 +318,41 @@ static int loggerMain(int rfd) {                      // runs after fork + exec
     return 0;
 }
 
+// ------------------------------------------------------------------ forensic replay
+//   ./audit_daemon --replay [speed]     speed 1 = real time, 10 = ten times faster
+static int replayMain(double speed) {
+    FILE* f = fopen(INCIDENT_FILE, "r");
+    if (!f) { printf("[replay] no incident file (%s). Trigger an attack first.\n", INCIDENT_FILE); return 1; }
+    if (speed <= 0) speed = 1;
+    char line[256];
+    int attackAcc = -1, attackTerm = 0;
+    std::deque<Event> evs;
+    while (fgets(line, sizeof line, f)) {
+        if (line[0] == '#') { sscanf(line, "# attack_account=%d terminal=%d", &attackAcc, &attackTerm); continue; }
+        long long t; Event e;
+        if (sscanf(line, "%lld %d %d %d %d %d %d", &t, &e.txId, &e.acc, &e.term, &e.type,
+                   &e.amount, &e.status) == 7) { e.t = t; evs.push_back(e); }
+    }
+    fclose(f);
+    printf("[replay] incident: attack on account %d (terminal %d), %zu events, speed x%.1f\n",
+           attackAcc, attackTerm, evs.size(), speed);
+    static const char* TN[] = { "DEPOSIT", "WITHDRAW", "TRANSFER" };
+    int64_t t0 = evs.empty() ? 0 : evs.front().t, prev = t0;
+    for (const Event& e : evs) {
+        double gap = (double)(e.t - prev) / speed;            // milliseconds to wait
+        if (gap > 1500) gap = 1500;                           // never wait more than 1.5 s
+        if (gap > 0) usleep((useconds_t)(gap * 1000));
+        prev = e.t;
+        printf("[replay] +%6.2fs  tx %-5d term %d  acc %d  %-8s $%-4d %s%s\n",
+               (e.t - t0) / 1000.0, e.txId, e.term, e.acc, TN[e.type >= 0 && e.type < 3 ? e.type : 0],
+               e.amount, e.status == TX_COMMITTED ? "COMMITTED" : "REJECTED",
+               e.acc == attackAcc ? "   <== ATTACK ACCOUNT" : "");
+        fflush(stdout);
+    }
+    printf("[replay] end of incident\n");
+    return 0;
+}
+
 // ------------------------------------------------------------------ signals
 static void onSigint(int)  { g_stop = 1; }
 static void onSigusr2(int) { g_escal = g_escal + 1; }
@@ -263,6 +377,9 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--logger") return loggerMain(atoi(argv[2]));
     if (argc == 4 && std::string(argv[1]) == "--bench")
         return benchMain(std::string(argv[2]) == "fifo" ? CACHE_FIFO : CACHE_LRU, atoi(argv[3]));
+
+    if (argc >= 2 && std::string(argv[1]) == "--replay")
+        return replayMain(argc >= 3 ? atof(argv[2]) : 1.0);
 
     const char* env = getenv("FRAUD_CACHE");
     CachePolicy pol = (env && std::string(env) == "fifo") ? CACHE_FIFO : CACHE_LRU;
