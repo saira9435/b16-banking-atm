@@ -321,6 +321,24 @@ static int intakeMain(int wfd) {                      // runs in the child after
 }
 
 // ------------------------------------------------------------------ signals
+// LockdownThread (extra feature): waits for SIGTSTP with sigwait(). The signal is blocked
+// in every thread, so only this thread receives it. Taking the write lock waits until
+// every in-flight transaction has finished (no transfer is ever left half-done) and
+// stops new ones from starting. Then the whole process suspends itself with SIGSTOP.
+static void* lockdownThread(void*) {
+    sigset_t set; sigemptyset(&set); sigaddset(&set, SIGTSTP);
+    int sig;
+    while (sigwait(&set, &sig) == 0) {
+        logLine("LOCKDOWN order received: waiting for in-flight transactions");
+        pthread_rwlock_wrlock(&g_ckpt);
+        logLine("LOCKDOWN: ledger is consistent (no transfer half-done), suspending");
+        raise(SIGSTOP);                                  // the whole process stops here
+        pthread_rwlock_unlock(&g_ckpt);
+        logLine("LOCKDOWN lifted: resumed");
+    }
+    return nullptr;
+}
+
 static void onSigint(int)  { g_stop = 1; }
 static void onSigalrm(int) { g_ckptDue = 1; alarm(CHECKPOINT_SECS); }
 
@@ -401,6 +419,11 @@ int main(int argc, char** argv) {
     }
     close(pfd[1]);
 
+    // Extra feature: block SIGTSTP in this thread (and in every thread created after
+    // this point). The intake child was forked BEFORE this, so it still stops normally.
+    sigset_t tstp; sigemptyset(&tstp); sigaddset(&tstp, SIGTSTP);
+    pthread_sigmask(SIG_BLOCK, &tstp, nullptr);
+
     pthread_attr_t at; pthread_attr_init(&at);
     pthread_attr_setstacksize(&at, STACK_BYTES);      // non-default attribute
     pthread_t workers[LIVE_WORKERS], audit;
@@ -408,6 +431,10 @@ int main(int argc, char** argv) {
         pthread_create(&workers[i], &at, txWorkerThread, (void*)(intptr_t)i);
     pthread_create(&audit, &at, auditSyncThread, nullptr);
     pthread_attr_destroy(&at);
+    pthread_attr_t lat; pthread_attr_init(&lat);
+    pthread_attr_setdetachstate(&lat, PTHREAD_CREATE_DETACHED);
+    pthread_t ld; pthread_create(&ld, &lat, lockdownThread, nullptr);
+    pthread_attr_destroy(&lat);
 
     alarm(CHECKPOINT_SECS);
     logLine("ledger running, intake pid %d, deadlock algorithm: %s", intake,

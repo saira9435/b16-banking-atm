@@ -219,6 +219,27 @@ static void* fraudListener(void*) {
 }
 
 // ---------------------------------------------------------------- signals
+// LockdownThread (extra feature): waits for SIGTSTP with sigwait(). The signal is blocked
+// in every thread, so only this thread receives it. A cash dispense that is already
+// running is allowed to finish (we wait for the tray mutex), then the terminals are
+// locked and the whole process suspends itself with SIGSTOP.
+static void* lockdownThread(void*) {
+    sigset_t set; sigemptyset(&set); sigaddset(&set, SIGTSTP);
+    int sig;
+    while (sigwait(&set, &sig) == 0) {
+        logLine("LOCKDOWN order received: waiting for the cash tray to finish");
+        pthread_mutex_lock(&g_tray);
+        sig_atomic_t saved[NUM_TERMINALS + 1];
+        for (int i = 1; i <= NUM_TERMINALS; i++) { saved[i] = g_termLocked[i]; g_termLocked[i] = 1; }
+        logLine("LOCKDOWN: tray secured, all terminals locked, suspending");
+        raise(SIGSTOP);                                  // the whole process stops here
+        for (int i = 1; i <= NUM_TERMINALS; i++) g_termLocked[i] = saved[i];
+        pthread_mutex_unlock(&g_tray);
+        logLine("LOCKDOWN lifted: resumed");
+    }
+    return nullptr;
+}
+
 static void onSigint(int) { g_stop = 1; }
 static void onUsr1(int)   { g_termLocked[g_sigTerminal] = 1; }   // lock terminal
 static void onHup(int)    { for (int i = 1; i <= NUM_TERMINALS; i++) g_termLocked[i] = 0; }
@@ -308,11 +329,17 @@ int main(int argc, char** argv) {
     }
     close(pfd[1]);
 
+    // Extra feature: block SIGTSTP in this thread (and so in every thread created after
+    // this point). The worker child was forked BEFORE this, so it still stops normally.
+    sigset_t tstp; sigemptyset(&tstp); sigaddset(&tstp, SIGTSTP);
+    pthread_sigmask(SIG_BLOCK, &tstp, nullptr);
+
     pthread_attr_t at; pthread_attr_init(&at);
     pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-    pthread_t t1, t2;
+    pthread_t t1, t2, t3;
     pthread_create(&t1, &at, dispatcherThread, nullptr);
     pthread_create(&t2, &at, fraudListener, nullptr);
+    pthread_create(&t3, &at, lockdownThread, nullptr);
     pthread_attr_destroy(&at);
 
     logLine("kiosk running, worker pid %d, policy %s, my pid %d", worker,
