@@ -6,3 +6,5 @@ test
 *.o
 *.tmp
 build/
+lockdown_bench
+lockdown_bench

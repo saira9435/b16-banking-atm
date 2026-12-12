@@ -1,7 +1,7 @@
 CXX      = g++
 CXXFLAGS = -std=c++17 -Wall -Wextra -pthread -g -I.
 
-all: master atm_kiosk ledger_engine audit_daemon
+all: master atm_kiosk ledger_engine audit_daemon lockdown_bench
 
 master: master.cpp common.h
 	$(CXX) $(CXXFLAGS) master.cpp -o master
@@ -19,3 +19,9 @@ clean:
 	rm -f master atm_kiosk ledger_engine audit_daemon /tmp/*_fifo
 
 .PHONY: all clean
+lockdown_bench: experiments/lockdown_bench.cpp
+	$(CXX) $(CXXFLAGS) experiments/lockdown_bench.cpp -o lockdown_bench
+
+lockdown_bench: experiments/lockdown_bench.cpp
+	$(CXX) $(CXXFLAGS) experiments/lockdown_bench.cpp -o lockdown_bench
+
