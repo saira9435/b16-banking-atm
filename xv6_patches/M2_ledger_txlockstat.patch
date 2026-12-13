@@ -1,0 +1,148 @@
+diff --git a/sleeplock.c b/sleeplock.c
+index e0750ea..c5d3318 100644
+--- a/sleeplock.c
++++ b/sleeplock.c
+@@ -9,25 +9,74 @@
+ #include "proc.h"
+ #include "spinlock.h"
+ #include "sleeplock.h"
++#define MAX_TX_LOCKS 64
+ 
++static struct sleeplock *tx_locks[MAX_TX_LOCKS];
++
++static struct spinlock tx_registry_lock;
++
++static int tx_registry_initialized = 0;
++static int next_lock_id = 0;
++
++
++static uint
++read_ticks(void)
++{
++  uint value;
++
++  acquire(&tickslock);
++  value = ticks;
++  release(&tickslock);
++
++  return value;
++}
+ void
+ initsleeplock(struct sleeplock *lk, char *name)
+ {
+   initlock(&lk->lk, "sleep lock");
++
++  if(!tx_registry_initialized){
++    initlock(&tx_registry_lock, "tx registry");
++    tx_registry_initialized = 1;
++  }
++
+   lk->name = name;
+   lk->locked = 0;
+   lk->pid = 0;
++  lk->wait_ticks = 0;
++
++  acquire(&tx_registry_lock);
++
++  lk->lock_id = next_lock_id++;
++
++  if(lk->lock_id < MAX_TX_LOCKS)
++    tx_locks[lk->lock_id] = lk;
++
++  release(&tx_registry_lock);
+ }
+ 
++
+ void
+ acquiresleep(struct sleeplock *lk)
+ {
++  uint start, finish;
++
+   acquire(&lk->lk);
+-  while (lk->locked) {
++
++  while(lk->locked){
++
++    start = read_ticks();
++
+     sleep(lk, &lk->lk);
++
++    finish = read_ticks();
++
++    lk->wait_ticks += finish - start;
+   }
++
+   lk->locked = 1;
+   lk->pid = myproc()->pid;
++
+   release(&lk->lk);
+ }
+ 
+@@ -35,12 +84,14 @@ void
+ releasesleep(struct sleeplock *lk)
+ {
+   acquire(&lk->lk);
++
+   lk->locked = 0;
+   lk->pid = 0;
++
+   wakeup(lk);
++
+   release(&lk->lk);
+ }
+-
+ int
+ holdingsleep(struct sleeplock *lk)
+ {
+@@ -52,5 +103,28 @@ holdingsleep(struct sleeplock *lk)
+   return r;
+ }
+ 
++int
++txlockstat(int lock_id)
++{
++  uint result;
++
++  if(lock_id < 0 || lock_id >= MAX_TX_LOCKS)
++    return -1;
++
++  acquire(&tx_registry_lock);
++
++  if(tx_locks[lock_id] == 0){
++    release(&tx_registry_lock);
++    return -1;
++  }
+ 
++  acquire(&tx_locks[lock_id]->lk);
+ 
++  result = tx_locks[lock_id]->wait_ticks;
++
++  release(&tx_locks[lock_id]->lk);
++
++  release(&tx_registry_lock);
++
++  return result;
++}
+diff --git a/sleeplock.h b/sleeplock.h
+index 110e6f3..a6cb3a5 100644
+--- a/sleeplock.h
++++ b/sleeplock.h
+@@ -1,10 +1,11 @@
+-// Long-term locks for processes
+ struct sleeplock {
+-  uint locked;       // Is the lock held?
+-  struct spinlock lk; // spinlock protecting this sleep lock
+-  
+-  // For debugging:
+-  char *name;        // Name of lock.
+-  int pid;           // Process holding lock
++  uint locked;
++  struct spinlock lk;
++
++  char *name;
++  int pid;
++
++  int lock_id;
++  uint wait_ticks;
+ };
+ 
