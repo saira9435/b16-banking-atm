@@ -16,12 +16,10 @@ audit_daemon: m3_fraud/audit_daemon.cpp common.h
 	$(CXX) $(CXXFLAGS) m3_fraud/audit_daemon.cpp -o audit_daemon
 
 clean:
-	rm -f master atm_kiosk ledger_engine audit_daemon /tmp/*_fifo
+	rm -f master atm_kiosk ledger_engine audit_daemon /tmp/*_fifo lockdown_bench
 
 .PHONY: all clean
 lockdown_bench: experiments/lockdown_bench.cpp
 	$(CXX) $(CXXFLAGS) experiments/lockdown_bench.cpp -o lockdown_bench
 
-lockdown_bench: experiments/lockdown_bench.cpp
-	$(CXX) $(CXXFLAGS) experiments/lockdown_bench.cpp -o lockdown_bench
 

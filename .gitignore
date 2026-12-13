@@ -8,3 +8,7 @@ test
 build/
 lockdown_bench
 lockdown_bench
+
+# Qt generated files
+gui/bank_gui
+gui/src/main.moc
