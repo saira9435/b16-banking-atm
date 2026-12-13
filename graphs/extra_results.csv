@@ -1,0 +1,13 @@
+mode,workers,avg_latency_ms,torn_pct,torn_total
+unmasked,5,0.61,70.0,35
+masked,5,0.50,0.0,0
+unmasked,10,0.24,58.0,58
+masked,10,0.58,0.0,0
+unmasked,20,0.40,64.0,128
+masked,20,0.70,0.0,0
+unmasked,30,0.58,58.0,174
+masked,30,0.83,0.0,0
+unmasked,40,0.74,55.5,222
+masked,40,0.98,0.0,0
+unmasked,50,0.94,54.2,271
+masked,50,0.96,0.0,0

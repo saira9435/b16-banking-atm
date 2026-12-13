@@ -1,0 +1,11 @@
+algorithm,transfers,throughput_tps,rollbacks,rollback_pct,delays
+waitdie,10,582.4,45,81.8,0
+banker,10,678.2,0,0.0,0
+waitdie,25,1052.4,124,83.2,0
+banker,25,861.3,0,0.0,0
+waitdie,50,890.2,491,90.8,0
+banker,50,909.6,0,0.0,0
+waitdie,100,1286.0,652,86.7,0
+banker,100,788.8,0,0.0,4
+waitdie,150,1116.9,1079,87.8,0
+banker,150,771.1,0,0.0,13
